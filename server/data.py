@@ -6,7 +6,7 @@ from threading import Lock
 from statistics import mean
 from typing import Any, Dict, List, Optional
 
-from .drive_dates import resolve_drive_date
+from .drive_dates import resolve_drive_dates
 
 _DEFAULT_DB_PATH = Path(__file__).resolve().parents[1] / 'engagement_db.json'
 
@@ -695,8 +695,7 @@ class EngagementRepository:
 
     def format_drive_details(self, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         formatted: List[Dict[str, Any]] = []
-        for row in rows:
-            drive_date = resolve_drive_date(row)
+        for row, drive_date in zip(rows, resolve_drive_dates(rows)):
             timeline_at = drive_date.timestamp.isoformat() if drive_date.timestamp else None
             formatted.append({
                 'drive': row.get('drive'),

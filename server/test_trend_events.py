@@ -50,7 +50,8 @@ class TrendEventStoreTests(unittest.TestCase):
                 self.store.save(week='2026-W43', title=title, notes=notes)
 
     def test_visibility_scope_first_week_partial_week_and_same_week_groups(self):
-        trends = build_trends([], now=datetime(2026, 10, 23, tzinfo=timezone.utc), history_weeks=13)
+        old_drive = {'device_id': 'one', 'drive': 'old', 'recorded_at': '2026-01-05T10:00:00Z'}
+        trends = build_trends([old_drive], now=datetime(2026, 10, 23, tzinfo=timezone.utc), history_weeks=13)
         trends['selected_devices'] = ['one']
         first_date = datetime.fromisoformat(trends['first_date']).date()
         year, week, _ = first_date.isocalendar()

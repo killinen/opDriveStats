@@ -5,7 +5,7 @@ from math import isfinite
 from typing import Any, Optional
 
 from .data import SPEED_BUCKETS
-from .drive_dates import resolve_drive_date
+from .drive_dates import resolve_drive_dates
 
 
 METRICS = {
@@ -80,7 +80,8 @@ def build_trends(
     branch_options = sorted({row.get('git_branch') or 'unknown' for row in entries})
     selected_devices = list(dict.fromkeys(value for value in (device_ids or []) if value in devices))
     selected_branches = [value for value in (branches or []) if value in branch_options]
-    candidates = [(resolve_drive_date(row, now=now), row) for row in entries
+    # Resolve before branch filtering so drive-order bounds see every drive.
+    candidates = [(date, row) for date, row in zip(resolve_drive_dates(entries, now=now), entries)
                   if not selected_branches or (row.get('git_branch') or 'unknown') in selected_branches]
     if not selected_devices:
         usable = [(date.timestamp, row.get('device_id') or 'unknown') for date, row in candidates
@@ -109,13 +110,14 @@ def build_trends(
 
     # Historical points end on Sundays. The final point ends today and is
     # explicitly partial; every observation still covers exactly N trailing days.
+    # The timeline starts at the first selected drive's week, or later when
+    # a history limit is set, so a new device is not drawn as months of gaps.
     today = now.date()
     monday = today - timedelta(days=today.weekday())
+    first_date = min(dated[0][0].date(), today) if dated else today
+    first_week = first_date - timedelta(days=first_date.weekday())
     if history_weeks:
-        first_week = monday - timedelta(weeks=history_weeks - 1)
-    else:
-        first_date = min(dated[0][0].date(), today) if dated else today
-        first_week = first_date - timedelta(days=first_date.weekday())
+        first_week = max(first_week, monday - timedelta(weeks=history_weeks - 1))
     ends = []
     week = first_week
     while week <= monday:

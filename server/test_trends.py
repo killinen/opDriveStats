@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import re
 import tempfile
@@ -54,10 +54,12 @@ class TrendsTests(unittest.TestCase):
         self.assertTrue(city['latest']['partial_week'])
 
     def test_empty_windows_are_gaps_and_weekly_volume_is_not_rolling_volume(self):
-        trends = self.trends([self.row('2026-09-21T10:00:00Z')], history_weeks=13)
+        rows = [self.row('2026-07-20T10:00:00Z'), self.row('2026-09-21T10:00:00Z')]
+        trends = self.trends(rows, history_weeks=13)
         points = self.city(trends)['points']
         self.assertEqual(len(points), 13)
-        self.assertTrue(all(point['value'] is None for point in points[:8]))
+        self.assertEqual(points[3]['value'], 80)
+        self.assertTrue(all(point['value'] is None for point in points[4:9]))
         self.assertEqual(points[-1]['value'], 80)
         self.assertEqual(points[-1]['distance_km'], 100)
         self.assertEqual(points[-1]['weekly_distance_km'], 0)
@@ -179,6 +181,30 @@ class TrendsTests(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)))
         self.assertIn('value="individual" selected', html)
 
+    def test_timeline_starts_at_first_drive_week_within_history_limit(self):
+        trends = self.trends([self.row('2026-09-23T10:00:00Z')], history_weeks=26)
+        self.assertEqual(trends['first_date'], '2026-09-27')
+        self.assertEqual(len(self.city(trends)['points']), 4)
+        self.assertEqual(self.city(trends)['points'][0]['value'], 80)
+        older = self.trends([self.row('2025-01-01T10:00:00Z')], history_weeks=13)
+        self.assertEqual(len(self.city(older)['points']), 13)
+
+    def test_late_upload_batches_follow_drive_order_on_the_timeline(self):
+        def route(counter, **dates):
+            row = self.row('placeholder', **{})
+            row.pop('recorded_at')
+            row.update(drive=f'{counter:08x}--abc', **dates)
+            return row
+        rows = [route(1, recorded_at='2026-08-03T10:00:00Z'),
+                *[route(n, uploaded_at='2026-10-12T10:00:00Z') for n in range(2, 6)],
+                route(6, recorded_at='2026-08-29T10:00:00Z')]
+        points = self.city(self.trends(rows, history_weeks=0))['points']
+        weekly = {point['date']: point['weekly_distance_km'] for point in points}
+        self.assertEqual(weekly['2026-10-18'], 0)
+        self.assertEqual(sum(weekly.values()), 600)
+        self.assertTrue(all(weekly[day] for day in ('2026-08-09', '2026-08-16', '2026-08-23', '2026-08-30')))
+        self.assertEqual(sum(point['estimated_drive_count'] for point in points if point['date'] == '2026-08-30'), 4)
+
     def test_all_history_retains_true_calendar_spacing(self):
         trends = self.trends([self.row('2025-10-12T10:00:00Z')], history_weeks=0)
         points = self.city(trends)['points']
@@ -220,7 +246,10 @@ class TrendsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             config = AuthConfig(False, '', '', '', '', '', Path(directory) / 'auth.sqlite3')
             install_auth(test_app, templates, config)
-            rows = [self.row('2026-10-16', device='one'), self.row('2026-10-17', device='two')]
+            # The real route uses the real clock, so date the drives relative to today.
+            today = datetime.now(timezone.utc).date()
+            rows = [self.row((today - timedelta(days=2)).isoformat(), device='one'),
+                    self.row((today - timedelta(days=1)).isoformat(), device='two')]
             with TestClient(test_app) as client, patch('server.app.repository.all_entries', return_value=rows):
                 response = client.get('/api/trends?window_weeks=8&metric=time&include_estimates=false')
                 self.assertEqual(response.status_code, 200)

@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from server.data import EngagementRepository
-from server.drive_dates import parse_timestamp, resolve_drive_date
+from server.drive_dates import parse_timestamp, resolve_drive_date, resolve_drive_dates
 
 
 class DriveDateTests(unittest.TestCase):
@@ -97,7 +97,7 @@ class DriveDateTests(unittest.TestCase):
             {'drive': 'recent', 'uploaded_at': '2026-10-18T10:00:00Z'},
         ]
         repository = EngagementRepository()
-        with patch('server.data.resolve_drive_date', side_effect=lambda row: self.resolve(**row)):
+        with patch('server.data.resolve_drive_dates', side_effect=lambda rows: resolve_drive_dates(rows, now=self.now)):
             formatted = repository.format_drive_details(rows)
         self.assertEqual([row['drive'] for row in formatted], ['recent', 'old', 'unknown'])
         self.assertEqual(formatted[0]['timeline_date_source'], 'uploaded_at')
@@ -106,6 +106,60 @@ class DriveDateTests(unittest.TestCase):
         self.assertEqual(formatted[0]['timeline_at'], '2026-10-18T10:00:00+00:00')
         self.assertEqual(formatted[1]['drive_started_at'], '2025-04-24T17:36:58+00:00')
         self.assertIsNone(formatted[2]['timeline_at'])
+
+
+class DriveOrderTests(unittest.TestCase):
+    now = datetime(2026, 10, 18, 12, tzinfo=timezone.utc)
+
+    def drive(self, counter, device='one', **fields):
+        return {'drive': f'{counter:08x}--abc123', 'device_id': device, **fields}
+
+    def resolve(self, rows):
+        return resolve_drive_dates(rows, now=self.now)
+
+    def test_late_upload_batch_is_spread_between_dated_neighbours(self):
+        rows = [self.drive(1, recorded_at='2026-08-01T00:00:00Z'),
+                self.drive(2, uploaded_at='2026-09-21T10:00:00Z'),
+                self.drive(3, uploaded_at='2026-09-21T10:05:00Z'),
+                self.drive(4, uploaded_at='2026-09-21T10:10:00Z'),
+                self.drive(5, recorded_at='2026-08-09T00:00:00Z')]
+        dates = self.resolve(rows)
+        self.assertEqual([d.timestamp.date().isoformat() for d in dates[1:4]],
+                         ['2026-08-03', '2026-08-05', '2026-08-07'])
+        self.assertTrue(all(d.source == 'drive_order' and d.is_estimated for d in dates[1:4]))
+        self.assertEqual(dates[0].source, 'recorded_at')
+
+    def test_input_order_does_not_matter_and_devices_are_independent(self):
+        rows = [self.drive(5, recorded_at='2026-08-09T00:00:00Z'),
+                self.drive(2, device='two', uploaded_at='2026-09-21T10:00:00Z'),
+                self.drive(3, uploaded_at='2026-09-21T10:00:00Z'),
+                self.drive(1, recorded_at='2026-08-01T00:00:00Z')]
+        dates = self.resolve(rows)
+        self.assertEqual(dates[2].timestamp.isoformat(), '2026-08-05T00:00:00+00:00')
+        self.assertEqual(dates[1].source, 'uploaded_at')
+
+    def test_estimates_already_between_neighbours_are_kept(self):
+        rows = [self.drive(1, recorded_at='2026-10-01T08:00:00Z'),
+                self.drive(2, uploaded_at='2026-10-01T09:00:00Z'),
+                self.drive(3, recorded_at='2026-10-02T08:00:00Z')]
+        self.assertEqual(self.resolve(rows)[1], resolve_drive_date(rows[1], now=self.now))
+
+    def test_runs_at_either_end_are_only_clamped(self):
+        rows = [self.drive(1, uploaded_at='2026-10-05T00:00:00Z'),
+                self.drive(2, recorded_at='2026-10-03T00:00:00Z'),
+                self.drive(3, uploaded_at='2026-10-10T00:00:00Z')]
+        dates = self.resolve(rows)
+        self.assertEqual(dates[0].timestamp.isoformat(), '2026-10-03T00:00:00+00:00')
+        self.assertEqual(dates[2].source, 'uploaded_at')
+
+    def test_inconsistent_neighbours_and_legacy_names_are_left_alone(self):
+        reset = [self.drive(1, recorded_at='2026-09-01T00:00:00Z'),
+                 self.drive(2, uploaded_at='2026-10-10T00:00:00Z'),
+                 self.drive(3, recorded_at='2026-08-01T00:00:00Z')]
+        self.assertEqual(self.resolve(reset)[1].source, 'uploaded_at')
+        legacy = [{'drive': '2026-08-01--10-00-00', 'device_id': 'one'},
+                  {'drive': 'not-a-route', 'device_id': 'one', 'uploaded_at': '2026-10-10T00:00:00Z'}]
+        self.assertEqual([d.source for d in self.resolve(legacy)], ['drive', 'uploaded_at'])
 
 
 if __name__ == '__main__':

@@ -59,6 +59,7 @@
         .dot { width:7px; height:7px; border-radius:50%; background:var(--violet); }
         .ring { width:9px; height:9px; border:1.5px solid var(--orange); border-radius:50%; }
         .hollow { width:7px; height:7px; border:1px solid var(--muted); border-radius:50%; }
+        .partial { width:14px; border-top:2px dashed var(--violet); }
         .bucket { --bucket:var(--violet); position:relative; margin:0 0 18px; padding:22px 24px 14px; border:1px solid var(--line); border-radius:18px; background:linear-gradient(110deg,#151a27,#10141d 55%); }
         .bucket.road { --bucket:var(--cyan); }
         .bucket.highway { --bucket:#8dd5a3; }
@@ -174,7 +175,7 @@
         </details>
         {% else %}<p class="muted">The owner can add and manage shared events.</p>{% endif %}
     </section>
-    <div class="chart-intro"><h2>{{ trends.metric_info.label }} by speed bucket</h2><div class="legend"><span><i class="dot"></i>Rolling value</span><span><i class="ring"></i>Includes upload estimates</span><span><i class="hollow"></i>Under {{ trends.low_distance_km }} km in window</span></div></div>
+    <div class="chart-intro"><h2>{{ trends.metric_info.label }} by speed bucket</h2><div class="legend"><span><i class="dot"></i>Rolling value</span><span><i class="ring"></i>Includes upload estimates</span><span><i class="hollow"></i>Under {{ trends.low_distance_km }} km in window</span><span><i class="partial"></i>Current week so far</span></div></div>
     {% if not trends.coverage.dated_drives %}<div class="empty-state">No dated drives match these filters. Try including upload estimates or choosing other devices and branches.</div>{% endif %}
     {% for bucket in trends.series[:3] %}
     {% set bucket_series = trends.series|selectattr('key', 'equalto', bucket.key)|list %}
@@ -200,9 +201,9 @@
     {% endfor %}
     <details class="method"><summary>How to read these trends</summary>
         <p>The default selection is the device with the newest usable drive date under the branch and date policy filters. In individual mode, each device has its own colored line on the same City, Road, and Highway charts. Colors match the device legend and weekly distance bars. Hover a week to compare devices, or focus a point for details. Choose “Combined devices” to pool their totals. Clear the device selection to return to the newest device.</p>
-        <p>Each point combines the preceding {{ trends.window_weeks * 7 }} calendar days, ending on its labeled date. Historical points end on Sundays; the final point includes today so far. Adjacent windows overlap. The bars show distance driven in each individual week, so you can distinguish an empty week from an empty rolling window.</p>
+        <p>Each point combines the preceding {{ trends.window_weeks * 7 }} calendar days, ending on its labeled date. Historical points end on Sundays; the final point includes today so far, so its line segment is dashed and its weekly bar is faint until the week ends. Charts start at the first selected drive's week, within the chosen history limit. Adjacent windows overlap. The bars show distance driven in each individual week, so you can distinguish an empty week from an empty rolling window.</p>
         <p>Distance engagement = total engaged kilometres ÷ total driven kilometres. Time engagement = total engaged time ÷ total time, including stopped time. Rates = total events ÷ total driven kilometres × 100. Only drives with both required fields contribute. Percentages are calculated from totals, so longer drives carry their appropriate weight.</p>
-        <p>Orange rings mark windows containing dates estimated from uploads. Offline drives may arrive together and appear in their upload week. Choose “Recording dates only” to remove them. Plausible recording dates pass clock and software-date checks; this cannot prove the device clock is correct. Drives with a start imported from OP-NAS (GPS time from the archived logs) use that start instead. Undated drives remain outside the timeline.</p>
+        <p>Orange rings mark windows containing estimated dates. Drives without a trusted start are dated by upload; when an offline batch would land outside the dates of its neighbouring drives (by the device's route counter), the batch is spread evenly between those neighbours instead of piling into its upload week. Choose “Recording dates only” to remove them. Plausible recording dates pass clock and software-date checks; this cannot prove the device clock is correct. Drives with a start imported from OP-NAS (GPS time from the archived logs) use that start instead. Undated drives remain outside the timeline.</p>
         <p>Hollow points indicate less than {{ trends.low_distance_km }} km in a window; this is a volume cue, not a statistical confidence interval. Gaps mean no usable data. Changes compare the current window with the equally long, non-overlapping window immediately before it. Branch filters apply across the complete timeline; route, weather, and driving choices can also affect engagement.</p>
     </details>
     <footer><span>As of {{ trends.as_of[:16]|replace('T',' ') }} UTC</span><a id="api-link" href="/api/trends">View this data as JSON ↗</a></footer>
@@ -332,7 +333,7 @@
         const groupWidth = Math.min(24, (right - left) / Math.max(1, reference.length) * .7);
         const barWidth = groupWidth / bucket.series.length;
         bucket.series.forEach((series, deviceIndex) => series.points.forEach(point => {
-            if (point.weekly_distance_km > 0) append('rect', {x:x(point.date) - groupWidth / 2 + deviceIndex * barWidth, y:barBottom - point.weekly_distance_km / maxKm * (barBottom - barTop), width:barWidth * .85, height:point.weekly_distance_km / maxKm * (barBottom - barTop), rx:1, fill:series.color, opacity:.5});
+            if (point.weekly_distance_km > 0) append('rect', {x:x(point.date) - groupWidth / 2 + deviceIndex * barWidth, y:barBottom - point.weekly_distance_km / maxKm * (barBottom - barTop), width:barWidth * .85, height:point.weekly_distance_km / maxKm * (barBottom - barTop), rx:1, fill:series.color, opacity:point.partial_week ? .2 : .5, ...(point.partial_week ? {stroke:series.color, 'stroke-dasharray':'2 2', 'stroke-width':1} : {})});
         }));
         append('line', {x1:left, x2:right, y1:barBottom, y2:barBottom, stroke:'#293141'});
         const tickCount = width < 600 ? 3 : 6;
@@ -349,9 +350,15 @@
             });
             if (segment.length) segments.push(segment);
             segments.forEach(points => {
-                const commands = points.map((point, index) => `${index ? 'L' : 'M'}${x(point.date)},${y(point.value)}`).join(' ');
+                const path = list => list.map((point, index) => `${index ? 'L' : 'M'}${x(point.date)},${y(point.value)}`).join(' ');
+                const commands = path(points);
                 if (bucket.series.length === 1 && points.length > 1) append('path', {d:`${commands} L${x(points.at(-1).date)},${bottom} L${x(points[0].date)},${bottom} Z`, fill:series.color, opacity:.05});
-                append('path', {d:commands, fill:'none', stroke:series.color, 'stroke-width':2, 'stroke-linejoin':'round', 'stroke-linecap':'round', 'data-device':deviceLabel(series)});
+                // The current week is incomplete, so its segment is dashed.
+                const partial = points.length > 1 && points.at(-1).partial_week;
+                const style = {fill:'none', stroke:series.color, 'stroke-width':2, 'stroke-linejoin':'round', 'stroke-linecap':'round', 'data-device':deviceLabel(series)};
+                const settled = partial ? points.slice(0, -1) : points;
+                if (!partial || settled.length > 1) append('path', {...style, d:path(settled)});
+                if (partial) append('path', {...style, d:path(points.slice(-2)), 'stroke-dasharray':'4 4', opacity:.8});
             });
         });
         if (!bucket.series.some(series => series.points.some(point => point.value !== null))) append('text', {x:(left + right) / 2, y:(top + bottom) / 2, 'text-anchor':'middle'}, 'No usable driving data in this period');
@@ -369,12 +376,12 @@
                 const name = document.createElement('p'); name.className = 'device-name'; name.textContent = deviceLabel(series); group.append(name);
                 const metric = document.createElement('p'); metric.textContent = value.value === null ? 'No data' : `${fmt(value.value,2)} ${data.metric_info.unit}`; group.append(metric);
                 const volume = document.createElement('p'); volume.className = 'detail'; volume.textContent = `${fmt(value.distance_km)} km · ${value.drive_count} drives · ${fmt(value.hours)} h`; group.append(volume);
-                const week = document.createElement('p'); week.className = 'detail'; week.textContent = `This week: ${fmt(value.weekly_distance_km)} km`; group.append(week);
+                const week = document.createElement('p'); week.className = 'detail'; week.textContent = `${value.partial_week ? 'This week so far' : 'This week'}: ${fmt(value.weekly_distance_km)} km`; group.append(week);
                 if (value.estimated_drive_count) { const p = document.createElement('p'); p.className = 'detail estimate-note'; p.textContent = `${value.estimated_drive_count} dates estimated from uploads`; group.append(p); }
                 if (value.low_distance) { const p = document.createElement('p'); p.className = 'detail'; p.textContent = `Under ${data.low_distance_km} km in this window`; group.append(p); }
                 tooltip.append(group);
             });
-            if (point.partial_week || point.date === data.last_date) { const p = document.createElement('p'); p.className = 'detail'; p.textContent = 'Latest point includes today so far'; tooltip.append(p); }
+            if (point.partial_week || point.date === data.last_date) { const p = document.createElement('p'); p.className = 'detail'; p.textContent = 'Current week is incomplete: its bar and dashed line cover only the days so far'; tooltip.append(p); }
             tooltip.hidden = false;
             tooltip.style.left = `${Math.max(0, Math.min(width - tooltip.offsetWidth, x(point.date) + 14))}px`;
             tooltip.style.top = '0px';
