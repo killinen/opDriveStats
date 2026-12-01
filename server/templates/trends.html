@@ -138,6 +138,7 @@
             <div class="field"><span id="{{ key }}-label">{{ label }}</span><details class="chooser" data-empty-label="{{ 'Newest device' if key == 'device' else 'All branches' }}"><summary aria-labelledby="{{ key }}-label">{{ selected[0] if selected|length == 1 else selected|length ~ ' selected' if selected else 'Newest device' if key == 'device' else 'All branches' }}</summary><div class="choices">{% if key == 'device' %}<button type="button" data-select-all>Select all devices</button>{% endif %}<button type="button" data-clear="{{ key }}">{{ 'Use newest device' if key == 'device' else 'Clear selection · use all' }}</button>{% for option in options %}<label><input type="checkbox" name="{{ key }}" value="{{ option }}" {% if option in selected %}checked{% endif %}>{{ option }}</label>{% endfor %}</div></details></div>
             {% endfor %}
             <div class="field"><label for="device-view">Device graphs</label><select id="device-view" name="device_view"><option value="individual" {% if trends.device_view == 'individual' %}selected{% endif %}>Individual devices</option><option value="combined" {% if trends.device_view == 'combined' %}selected{% endif %}>Combined devices</option></select></div>
+            <div class="field"><label for="y-axis">Y-axis</label><select id="y-axis" name="y_axis"><option value="fit">Fit to data</option><option value="full">Full scale</option></select></div>
             <div class="field"><label for="estimates">Date policy</label><select id="estimates" name="include_estimates"><option value="true" {% if trends.include_estimates %}selected{% endif %}>Include estimates</option><option value="false" {% if not trends.include_estimates %}selected{% endif %}>Recording dates only</option></select></div>
             <button type="submit" class="apply">Apply</button>
         </div>
@@ -293,6 +294,32 @@
     const percentage = data.metric_info.unit === '%';
     const maxRate = data.series.reduce((maximum, series) => series.points.reduce((value, point) => Math.max(value, point.value ?? 0), maximum), 1);
     const ceiling = percentage ? 100 : Math.ceil(maxRate * 1.15 / 5) * 5;
+    // Y-axis mode: "fit" zooms each chart to its own values, "full" keeps
+    // 0–100% (or one shared rate scale). Kept in the URL and this browser.
+    const axisSelect = document.getElementById('y-axis');
+    const readStored = () => { try { return localStorage.getItem('trendsYAxis'); } catch { return null; } };
+    const requested = new URLSearchParams(location.search).get('y_axis');
+    let axisMode = ['fit', 'full'].includes(requested) ? requested : readStored() === 'full' ? 'full' : 'fit';
+    axisSelect.value = axisMode;
+    axisSelect.addEventListener('change', () => {
+        axisMode = axisSelect.value;
+        try { localStorage.setItem('trendsYAxis', axisMode); } catch { /* storage unavailable */ }
+        const params = new URLSearchParams(location.search); params.set('y_axis', axisMode);
+        history.replaceState(null, '', `${location.pathname}?${params}`);
+        api.search = location.search;
+        render();
+    });
+    const niceStep = raw => { const power = 10 ** Math.floor(Math.log10(raw)), m = raw / power; return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * power; };
+    function axisScale(bucket) {
+        const full = {low:0, high:ceiling, step:ceiling / 4};
+        const values = bucket.series.flatMap(series => series.points.map(point => point.value)).filter(value => value !== null);
+        if (axisMode === 'full' || !values.length) return full;
+        const cap = percentage ? 100 : Infinity;
+        const min = Math.min(...values), max = Math.max(...values);
+        const pad = Math.max((max - min) * .12, percentage ? 1 : .5);
+        const step = niceStep((Math.min(cap, max + pad) - Math.max(0, min - pad)) / 4);
+        return {low:Math.max(0, Math.floor((min - pad) / step) * step), high:Math.min(cap, Math.ceil((max + pad) / step) * step), step};
+    }
     const buckets = data.series.slice(0, 3).map(bucket => ({
         key: bucket.key, label: bucket.label,
         series: data.series.filter(series => series.key === bucket.key),
@@ -317,15 +344,18 @@
             return lane;
         });
         const top = 20 + Math.max(0, laneEnds.length - 1) * 20;
-        const y = value => bottom - value / ceiling * (bottom - top);
+        const scale = axisScale(bucket);
+        const y = value => bottom - (value - scale.low) / (scale.high - scale.low) * (bottom - top);
         const svg = svgNode('svg', {viewBox:`0 0 ${width} ${height}`, role:'img', 'aria-labelledby':`${bucket.key}-svg-title ${bucket.key}-svg-desc`});
         svg.append(svgNode('title', {id:`${bucket.key}-svg-title`}, `${bucket.label}: ${data.metric_info.label} · ${bucket.series.map(deviceLabel).join(', ')}`));
         svg.append(svgNode('desc', {id:`${bucket.key}-svg-desc`}, 'Devices share the same date and value axes, with colors matching the legend. Numbered dashed lines mark system events listed above the charts. Focus an event or point for details, or open the weekly data table. Grouped distance bars show driving each week.'));
         const append = (tag, attrs, content) => { const node = svgNode(tag, attrs, content); svg.append(node); return node; };
-        for (let i = 0; i <= 4; i++) {
-            const value = ceiling * i / 4, py = y(value);
+        const tickDigits = Math.max(0, -Math.floor(Math.log10(scale.step)));
+        const yTickCount = Math.round((scale.high - scale.low) / scale.step);
+        for (let i = 0; i <= yTickCount; i++) {
+            const value = scale.low + scale.step * i, py = y(value);
             append('line', {x1:left, x2:right, y1:py, y2:py, stroke:'#293141', 'stroke-dasharray': i ? '3 5' : '0'});
-            append('text', {x:left - 9, y:py + 4, 'text-anchor':'end'}, `${fmt(value, 1)}${percentage ? '%' : ''}`);
+            append('text', {x:left - 9, y:py + 4, 'text-anchor':'end'}, `${fmt(value, tickDigits)}${percentage ? '%' : ''}`);
         }
         append('text', {x:left, y:barTop - 6, 'font-size':9}, 'WEEKLY KM');
         const maxKm = bucket.series.reduce((maximum, series) => series.points.reduce((value, point) => Math.max(value, point.weekly_distance_km), maximum), 1);
