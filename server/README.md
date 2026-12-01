@@ -301,7 +301,21 @@ sudo systemctl enable --now engagement-gauge.service
    sudo certbot --nginx -d <subdomain>.duckdns.org
    ```
 
-   Certbot updates the Nginx config to terminate TLS on port 443 and configures automatic renewal (`/etc/cron.d/certbot`). Test renewal with `sudo certbot renew --dry-run`.
+   Certbot updates the Nginx config to terminate TLS on port 443. Ubuntu's
+   package schedules renewal with `certbot.timer` under systemd, with
+   `/etc/cron.d/certbot` as the fallback on other init systems.
+
+   When using the `webroot` authenticator, install the deploy hook below so
+   Nginx loads renewed certificates. Without a reload, Nginx can continue
+   serving an expired certificate even when the certificate on disk is current.
+   The hook validates the Nginx configuration before reloading it:
+
+   ```bash
+   sudo install -o root -g root -m 0755 server/certbot-reload-nginx.sh \
+     /etc/letsencrypt/renewal-hooks/deploy/reload-nginx
+   sudo /etc/letsencrypt/renewal-hooks/deploy/reload-nginx
+   sudo certbot renew --dry-run --run-deploy-hooks
+   ```
 
 6. **Run uvicorn behind Nginx** – keep the FastAPI service bound to `127.0.0.1:8000` (systemd unit above already does this). Nginx proxies incoming HTTPS traffic to the local service.
 
